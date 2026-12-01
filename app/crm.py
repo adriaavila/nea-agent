@@ -240,9 +240,11 @@ class CrmClient:
         self,
         conversation_id: str,
         *,
-        limit: int = 12,
+        limit: int = 21,
         per_day: int = 3,
-        days: int = 5,
+        # Una semana entera: con 5 días contados desde hoy, un lunes nunca
+        # llegaba al sábado (SAMER muestra la casa modelo los sábados, 01-12).
+        days: int = 7,
     ) -> dict[str, Any]:
         """
         Los horarios que se le van a ofrecer al lead, Y su registro en el CRM.
@@ -252,7 +254,7 @@ class CrmClient:
         rechaza cualquier instante que no esté en esa lista. Sin pasar por aquí,
         reservar es imposible.
 
-        Se piden MÁS de los que se enseñan (12 reservables, 3 por día): si el
+        Se piden MÁS de los que se enseñan (21 reservables, 3 por día): si el
         lead pide "mejor el jueves", el agente tiene alternativas legítimas que
         aceptar en vez de tener que re-ofrecer.
         """
