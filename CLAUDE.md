@@ -36,6 +36,9 @@ idempotentes al arranque · httpx (CRM y OpenAI) · pytest + respx · Docker
   vacíes sin decisión explícita del dueño de la instancia.
 - **Degradación silenciosa**: LLM/CRM fallando jamás rompe el webhook ni manda
   texto roto; tras reintentos → silencio + handoff `error`.
+- **Número de WhatsApp del cliente**: nunca re-registrar, desconectar ni cambiar
+  de modo o de WABA sin OK del dueño; pausa los anuncios. Reglas en vocero-crm
+  `CLAUDE.md` y `docs/incidentes/2026-12-03-santorini-whatsapp.md`.
 
 ## Definición de Hecho
 
