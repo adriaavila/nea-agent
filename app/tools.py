@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from app.crm import AgendaUnavailable, CrmError, SlotTaken
-from app.profile import BusinessProfile
+from app.profile import BusinessProfile, Material
 from app.state import AppContext, Conversation, OfferedSlot, TurnCommit
 
 logger = logging.getLogger("nea.tools")
@@ -209,6 +209,40 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
 ]
 
 
+#: Solo se le ofrece al modelo cuando el negocio subió materiales (ver
+#: `tools_for`): sin nada que mandar, una herramienta de más solo invita a
+#: inventar un id.
+SEND_MATERIAL_SCHEMA: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "send_material",
+        "description": (
+            "Manda al lead una imagen o PDF del negocio (de la lista MATERIALES "
+            "del perfil), justo DESPUÉS de tu mensaje de texto. Úsala cuando "
+            "corresponda según el 'cuándo' de ese material, una sola vez por "
+            "conversación."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "material_id": {
+                    "type": "string",
+                    "description": "El id EXACTO del material, tal cual aparece en la lista",
+                }
+            },
+            "required": ["material_id"],
+        },
+    },
+}
+
+
+def tools_for(profile: BusinessProfile | None) -> list[dict[str, Any]]:
+    """Las herramientas que ve el modelo para este negocio."""
+    if profile is not None and profile.materials:
+        return [*TOOL_SCHEMAS, SEND_MATERIAL_SCHEMA]
+    return TOOL_SCHEMAS
+
+
 def _iso_z(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -260,6 +294,7 @@ class ToolRuntime:
         commit: TurnCommit | None = None,
         offers: OfferBook | None = None,
         already_booked: AlreadyBooked | None = None,
+        materials_already_sent: frozenset[str] = frozenset(),
     ) -> None:
         self._ctx = ctx
         self._conv = conv
@@ -294,6 +329,10 @@ class ToolRuntime:
         self.booked = False
         self.routed_out = False
         self.proposed = False
+        #: Materiales a mandar DESPUÉS del texto del turno, en orden.
+        self.materials_to_send: list[Material] = []
+        #: Títulos que el historial ya muestra enviados en esta conversación.
+        self._materials_already_sent = materials_already_sent
 
     async def execute(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -309,6 +348,8 @@ class ToolRuntime:
                 return await self._route_out()
             if name == "handoff":
                 return self._handoff(args)
+            if name == "send_material":
+                return self._send_material(args)
             logger.warning("tools: herramienta desconocida %r", name)
             return {"ok": False, "error": f"herramienta desconocida: {name}"}
         except CrmError as exc:
@@ -525,6 +566,39 @@ class ToolRuntime:
             out["recursos"] = self._profile.resources
             out["instrucciones"] = "comparte estos recursos al despedirte, puerta abierta"
         return out
+
+    def _send_material(self, args: dict[str, Any]) -> dict[str, Any]:
+        """No manda nada todavía: lo anota para después del texto (el orden
+        en WhatsApp es tu mensaje y luego el archivo). Solo ids del perfil,
+        una vez por conversación."""
+        wanted = str(args.get("material_id") or "").strip()
+        material = next((m for m in self._profile.materials if m.id == wanted), None)
+        if material is None:
+            return {
+                "ok": False,
+                "error": "material_desconocido",
+                "materiales": [
+                    {"material_id": m.id, "titulo": m.title} for m in self._profile.materials
+                ],
+            }
+        if material.title in self._materials_already_sent or any(
+            m.id == material.id for m in self.materials_to_send
+        ):
+            return {
+                "ok": False,
+                "error": "ya_enviado",
+                "detalle": "ya se lo mandaste en esta conversación; no lo repitas, contesta con texto",
+            }
+        self.materials_to_send.append(material)
+        tipo = "la imagen" if material.kind == "image" else "el PDF"
+        return {
+            "ok": True,
+            "nota": (
+                f"{tipo} «{material.title}» sale justo después de tu mensaje. En tu "
+                "texto puedes decir que se lo mandas; no pegues enlaces ni copies "
+                "todo lo que dice el archivo."
+            ),
+        }
 
     def _handoff(self, args: dict[str, Any]) -> dict[str, Any]:
         self.handoff_reason = str(args.get("reason") or "lead_request")

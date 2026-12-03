@@ -42,7 +42,7 @@ from app.prompt import (
     prompt_version,
 )
 from app.state import AppContext, Conversation, InboundMessage, OfferedSlot, TurnCommit
-from app.tools import TOOL_SCHEMAS, AlreadyBooked, MemoryOfferBook, ToolRuntime
+from app.tools import TOOL_SCHEMAS, AlreadyBooked, MemoryOfferBook, ToolRuntime, tools_for
 from app.turn import _agent_tz
 
 logger = logging.getLogger("nea.stateless")
@@ -460,6 +460,16 @@ def _history_messages(
         elif item.role == "agent":
             if item.text:
                 out.append({"role": "assistant", "content": item.text})
+            elif item.media and item.media.fileName:
+                # Un material que el agente ya mandó (imagen/PDF sin texto):
+                # nota de sistema, no turno de "assistant" — que el modelo no
+                # aprenda a escribir marcadores en sus respuestas.
+                out.append(
+                    {
+                        "role": "system",
+                        "content": f"(Ya le mandaste al lead el material «{item.media.fileName}».)",
+                    }
+                )
         else:  # team | owner
             had_team_or_owner = True
             if item.text:
@@ -605,6 +615,7 @@ async def _tool_loop(
     platform_llm: Llm,
     state: _LlmState,
     trace: DecisionTrace | None = None,
+    tools: list[dict[str, Any]] | None = None,
 ) -> str | None:
     """Rondas de tool-calling hasta obtener texto final (o rendirse) — igual
     que app/turn.py._tool_loop, más el fallback de clave por negocio: si el
@@ -622,11 +633,12 @@ async def _tool_loop(
     de cada respuesta y un paso por cada herramienta que se ejecuta; sigue
     lleno aunque el loop termine en `LlmExhausted`."""
     trace = trace if trace is not None else DecisionTrace()
+    tools = tools if tools is not None else TOOL_SCHEMAS
     active = org_llm or platform_llm
     trace.use_model(active)
     for _ in range(MAX_TOOL_ROUNDS):
         try:
-            reply = await active.complete(messages, tools=TOOL_SCHEMAS)
+            reply = await active.complete(messages, tools=tools)
         except (LlmAuthFailed, LlmNoCredits) as exc:
             status = "auth_failed" if isinstance(exc, LlmAuthFailed) else "no_credits"
             if active is platform_llm:
@@ -650,7 +662,7 @@ async def _tool_loop(
             active = platform_llm
             trace.use_model(active)
             try:
-                reply = await active.complete(messages, tools=TOOL_SCHEMAS)
+                reply = await active.complete(messages, tools=tools)
             except (LlmAuthFailed, LlmNoCredits) as exc2:
                 raise LlmExhausted(str(exc2)) from exc2
         trace.add_usage(reply.usage)
@@ -741,6 +753,62 @@ async def _send(
     if last_error is not None:
         raise last_error
     return False
+
+
+def _materials_already_sent(history: list[DispatchHistoryItemIn]) -> frozenset[str]:
+    """Títulos de los materiales que el agente YA mandó en esta conversación
+    (el CRM guarda el envío con el título como nombre de archivo; el PDF con
+    su extensión)."""
+    out: set[str] = set()
+    for item in history:
+        if item.role != "agent" or item.text or not item.media or not item.media.fileName:
+            continue
+        name = item.media.fileName.strip()
+        out.add(name)
+        if name.lower().endswith(".pdf"):
+            out.add(name[:-4])
+    return frozenset(out)
+
+
+async def _send_materials(
+    crm: CrmClient,
+    conversation_id: str,
+    materials: list[Any],
+    *,
+    dispatch_id: str | None,
+) -> int:
+    """Manda los materiales que el modelo pidió, DESPUÉS del texto (seq 1, 2…
+    — el texto es seq 0). Best-effort: el texto ya salió y el turno ya está
+    comprometido; un material que no sale se registra y no tumba nada. Con el
+    mismo `dispatch_id`/`seq` el CRM no duplica un reintento."""
+    sent = 0
+    for seq, material in enumerate(materials, start=1):
+        for attempt in range(SEND_ATTEMPTS):
+            try:
+                await crm.send_material(
+                    conversation_id, material.id, dispatch_id=dispatch_id, seq=seq
+                )
+                sent += 1
+                break
+            except CrmConflict as exc:
+                if exc.code == "send_in_progress" and attempt < SEND_ATTEMPTS - 1:
+                    await asyncio.sleep(1.0 * (attempt + 1))
+                    continue
+                logger.info("material %s bloqueado por el CRM (%s)", material.id, exc.code)
+                if exc.code in ("ai_paused", "window_closed"):
+                    return sent  # nada más va a salir en esta conversación
+                break
+            except CrmPaymentRequired:
+                return sent
+            except CrmError as exc:
+                logger.warning(
+                    "material %s falló (intento %d): %s", material.id, attempt + 1, exc
+                )
+                if attempt < SEND_ATTEMPTS - 1:
+                    await asyncio.sleep(2.0**attempt)
+                    continue
+                break
+    return sent
 
 
 async def _safe_handoff(crm: CrmClient, conversation_id: str, reason: str) -> bool:
@@ -902,6 +970,7 @@ async def run_turn(
         commit=None,
         offers=offer_book,
         already_booked=_already_booked_from_context(context),
+        materials_already_sent=_materials_already_sent(payload.history),
     )
     org_llm = _build_org_llm(payload.llm) if payload.llm is not None else None
     # `source` se fija UNA vez aquí y no cambia — ver el docstring de
@@ -913,7 +982,7 @@ async def run_turn(
     try:
         try:
             final_text = await _tool_loop(
-                messages, runtime, org_llm, ctx.llm, state, trace
+                messages, runtime, org_llm, ctx.llm, state, trace, tools_for(profile)
             )
         except LlmExhausted as exc:
             logger.error(
@@ -973,6 +1042,16 @@ async def run_turn(
             texto,
             dispatch_id=payload.dispatchId,
             commit=commit,
+        )
+
+    # Los materiales (imagen/PDF) salen DESPUÉS del texto y ANTES del handoff
+    # (con la IA ya en pausa el CRM los rechazaría con 409 ai_paused).
+    if sent and runtime.materials_to_send:
+        await _send_materials(
+            scoped_crm,
+            conversation_id,
+            runtime.materials_to_send,
+            dispatch_id=payload.dispatchId,
         )
 
     # El handoff se ejecuta DESPUÉS de la despedida (si no, el CRM la rechaza

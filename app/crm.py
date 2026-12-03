@@ -198,6 +198,33 @@ class CrmClient:
         data: dict[str, Any] = resp.json()
         return data
 
+    async def send_material(
+        self,
+        conversation_id: str,
+        material_id: str,
+        *,
+        dispatch_id: str | None = None,
+        seq: int | None = None,
+    ) -> dict[str, Any]:
+        """Manda un material del negocio (imagen o PDF) vía el CRM:
+        `POST /api/bot/materials/send`. Mismos 409 que `send_message`
+        (ai_paused, window_closed…) y el mismo id determinista con
+        `dispatch_id`/`seq`; 404 = el material ya no existe o se apagó."""
+        body: dict[str, Any] = {"conversationId": conversation_id, "materialId": material_id}
+        if dispatch_id is not None:
+            body["dispatchId"] = dispatch_id
+        if seq is not None:
+            body["seq"] = seq
+        resp = await self._request("POST", "/api/bot/materials/send", json=body)
+        if resp.status_code == 409:
+            raise CrmConflict(_conflict_code(resp))
+        if resp.status_code == 402:
+            raise CrmPaymentRequired(_conflict_code(resp))
+        if resp.status_code != 200:
+            raise CrmError(f"materials/send devolvió {resp.status_code}")
+        data: dict[str, Any] = resp.json()
+        return data
+
     async def post_transcript(self, message_id: str, text: str) -> None:
         """Escribe de vuelta la transcripción de un audio (despacho v2, antes
         de llamar al LLM): `POST /api/bot/messages/{messageId}/transcript`.
