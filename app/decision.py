@@ -29,7 +29,7 @@ from typing import Any
 
 from app.crm import canonical_handoff_reason
 from app.llm import LlmUsage
-from app.tools import TOOL_SCHEMAS
+from app.tools import SEND_MATERIAL_SCHEMA, TOOL_SCHEMAS
 
 logger = logging.getLogger("nea.decision")
 
@@ -40,7 +40,9 @@ UNKNOWN_TOOL = "desconocida"
 
 # Solo las herramientas que el modelo puede pedir de verdad: cualquier otro
 # nombre (inventado, o con datos escondidos) se reporta como "desconocida".
-_KNOWN_TOOLS = frozenset(schema["function"]["name"] for schema in TOOL_SCHEMAS)
+_KNOWN_TOOLS = frozenset(
+    schema["function"]["name"] for schema in [*TOOL_SCHEMAS, SEND_MATERIAL_SCHEMA]
+)
 
 # Cuántos nombres de campo / horarios se listan antes de resumir con "y N más".
 _MAX_LISTED = 6
@@ -77,6 +79,8 @@ _FAILURE_REASONS = {
     "slot_not_offered": "ese horario no se había ofrecido",
     "slot_taken": "el horario ya estaba ocupado",
     "start_utc_invalido": "horario inválido",
+    "material_desconocido": "ese material no existe",
+    "ya_enviado": "ya lo había mandado",
 }
 
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
@@ -215,6 +219,9 @@ def _step_summary(tool: str, args: dict[str, Any], result: dict[str, Any]) -> st
         # libre del modelo. Sin motivo, el runtime usa "lead_request".
         reason = canonical_handoff_reason(str(args.get("reason") or "lead_request"))
         return f"pasó a una persona: {_HANDOFF_PHRASES[reason]}"
+    if tool == "send_material":
+        # El id es del negocio, no del lead; aun así basta con decir qué pasó.
+        return "mandó un material del negocio" if ok else "intentó mandar un material"
     if tool == UNKNOWN_TOOL:
         return "intentó usar una herramienta desconocida"
     return f"usó {tool}"

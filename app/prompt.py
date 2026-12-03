@@ -20,7 +20,7 @@ from app.horario import describe_hours, describe_next_open, team_status
 from app.hostility import ALERT as HOSTILITY_ALERT
 from app.profile import BusinessProfile
 from app.state import Conversation, OfferedSlot
-from app.tools import TOOL_SCHEMAS
+from app.tools import SEND_MATERIAL_SCHEMA, TOOL_SCHEMAS
 
 DEFAULT_TZ = ZoneInfo("America/Mexico_City")
 
@@ -98,6 +98,20 @@ def _business_block(profile: BusinessProfile) -> str:
             "Recursos alternativos para leads que no califican (compártelos al "
             f"despedirlos con route_out):\n{recursos}"
         )
+    if profile.materials:
+        materiales = "\n".join(
+            f"- material_id={m.id} · «{m.title}» "
+            f"({'imagen' if m.kind == 'image' else 'PDF'})"
+            + (f" · cuándo mandarlo: {m.when_to_send}" if m.when_to_send else "")
+            for m in profile.materials
+        )
+        lines.append(
+            "MATERIALES QUE PUEDES MANDAR (con la herramienta send_material; sale "
+            "justo después de tu texto). Mándalo cuando la conversación cumpla su "
+            "'cuándo', una sola vez por conversación; tu texto igual responde la "
+            "pregunta. Nunca digas que mandaste algo si no llamaste send_material:\n"
+            + materiales
+        )
     horario = describe_hours(profile.business_hours)
     if horario:
         zona = f" (hora de {profile.business_timezone})" if profile.business_timezone else ""
@@ -172,7 +186,12 @@ def prompt_version(profile: BusinessProfile) -> str:
     material = "\n\x1e".join(
         (
             stable_prompt(profile),
-            json.dumps(TOOL_SCHEMAS, sort_keys=True, ensure_ascii=False),
+            json.dumps(
+                # Lo mismo que `tools_for(profile)`, leído de este módulo.
+                [*TOOL_SCHEMAS, SEND_MATERIAL_SCHEMA] if profile.materials else TOOL_SCHEMAS,
+                sort_keys=True,
+                ensure_ascii=False,
+            ),
             TEAM_OWNER_NOTE,
             HOSTILITY_ALERT,
         )

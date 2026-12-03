@@ -36,6 +36,19 @@ EMPTY_KB_SENTINEL = "(knowledge base vacío)"
 
 
 @dataclass(frozen=True)
+class Material:
+    """Una imagen o PDF que el negocio subió para que el agente lo MANDE
+    (vocero `agent_material`, viaja en `materials` del perfil). El agente
+    solo ve esto; el archivo lo manda el CRM con `POST
+    /api/bot/materials/send`."""
+
+    id: str
+    title: str
+    when_to_send: str
+    kind: str = "image"  # image | document
+
+
+@dataclass(frozen=True)
 class BusinessProfile:
     """Todo lo que el negocio configura del agente. Solo texto plano: el
     chasis decide dónde va cada pieza dentro del system prompt."""
@@ -60,6 +73,9 @@ class BusinessProfile:
     business_hours: dict[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
     #: Zona de ese horario (la que el dueño eligió en «Tu negocio»).
     business_timezone: str | None = None
+    #: Lo que el agente puede mandar (herramienta `send_material`). Vacío =
+    #: la herramienta ni siquiera se le ofrece al modelo.
+    materials: tuple[Material, ...] = ()
 
     @property
     def has_knowledge(self) -> bool:
@@ -100,7 +116,33 @@ def profile_from_payload(payload: dict[str, Any], default_name: str) -> Business
         business_timezone=(str(prof.get("businessTimezone")).strip() or None)
         if prof.get("businessTimezone")
         else None,
+        materials=_materials(payload.get("materials")),
     )
+
+
+def _materials(raw: Any) -> tuple[Material, ...]:
+    """Tolerante: sin id o sin título no es un material (se ignora); un
+    campo que falta nunca tumba el turno."""
+    if not isinstance(raw, list):
+        return ()
+    out: list[Material] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("id") or "").strip()
+        title = str(item.get("title") or "").strip()
+        if not mid or not title:
+            continue
+        kind = "document" if item.get("kind") == "document" else "image"
+        out.append(
+            Material(
+                id=mid,
+                title=title,
+                when_to_send=str(item.get("whenToSend") or "").strip(),
+                kind=kind,
+            )
+        )
+    return tuple(out)
 
 
 WEEKDAY_KEYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
