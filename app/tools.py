@@ -395,9 +395,12 @@ class ToolRuntime:
             # es más ancho que el menú a propósito (ver crm.get_availability).
             "dias_con_agenda": payload["dias_con_agenda"],
             "instrucciones": (
-                "ofrece MÁXIMO 3 con su etiqueta tal cual. Si el lead pide otro "
-                "día, mira dias_con_agenda: un día que no esté ahí, el negocio "
-                "lo tiene cerrado — dilo, no lo prometas."
+                "ofrece MÁXIMO 3 con su etiqueta tal cual. Si el lead pide otra "
+                "hora u otro día, búscalo en slots: cualquiera de la lista se "
+                "puede reservar, no solo los que mostraste. Un día que no esté "
+                "en dias_con_agenda, el negocio lo tiene cerrado — dilo, no lo "
+                "prometas. Si la hora pedida no está en slots, no digas que "
+                "está lleno: ofrece las más cercanas de ese día."
             ),
         }
 

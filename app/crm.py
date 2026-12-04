@@ -267,8 +267,11 @@ class CrmClient:
         self,
         conversation_id: str,
         *,
-        limit: int = 21,
-        per_day: int = 3,
+        # 48 reservables y hasta 8 por día: con 3 por día solo entraban las
+        # primeras horas de la mañana y el agente decía que la tarde estaba
+        # llena (SAMER, 03-12, agenda de 9 a 17).
+        limit: int = 48,
+        per_day: int = 8,
         # Una semana entera: con 5 días contados desde hoy, un lunes nunca
         # llegaba al sábado (SAMER muestra la casa modelo los sábados, 01-12).
         days: int = 7,
@@ -281,7 +284,7 @@ class CrmClient:
         rechaza cualquier instante que no esté en esa lista. Sin pasar por aquí,
         reservar es imposible.
 
-        Se piden MÁS de los que se enseñan (21 reservables, 3 por día): si el
+        Se piden MÁS de los que se enseñan (48 reservables, hasta 8 por día): si el
         lead pide "mejor el jueves", el agente tiene alternativas legítimas que
         aceptar en vez de tener que re-ofrecer.
         """
