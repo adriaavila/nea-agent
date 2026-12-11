@@ -19,6 +19,9 @@ ROTOS = [
     "thousands ped , , , , , \\ , , , , , First , , , , , , , , \\ , , , , , , \" \"H , , ,",
     '—:`_{(,``.**<"\n\nI\n\nI\n\nTRUE',
     "16 namedtuple serving, we instinct",
+    # Lab 10-dic: el razonamiento del modelo salió como respuesta.
+    "Las quiero para vivir, de qué te cuento más?\n\nHmm, let me re-check. Actually my message "
+    "should be natural: respond what was asked (done: prices + image), then one question if it fits.",
 ]
 
 BUENOS = [
@@ -36,6 +39,8 @@ BUENOS = [
     "Hola 𝒢𝑒𝑜𝓋𝒾, gracias por escribir!",
     "Te espero el sábado 13/12 a las 10:00 en Miraflores (calle 3, esquina 4).",
     "Precio: $us 120.000 - $us 135.000 según la casa.",
+    "Ok, let me know! Gracias por escribir.",
+    "Te paso el link del recorrido, ahí ves la casa por dentro.",
 ]
 
 

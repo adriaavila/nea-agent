@@ -54,6 +54,16 @@ _PALABRAS_DE_CODIGO = re.compile(
     r"\b(?:namedtuple|constexpr|undefined|null|NaN|TRUE|FALSE|None)\b"
 )
 _URL = re.compile(r"https?://\S+")
+# Razonamiento interno que se filtra al texto (Laboratorio 10-dic: «Hmm, let
+# me re-check. Actually my message should be natural…»). Los agentes hablan
+# español con clientes; estas frases en inglés solo salen del "pensamiento"
+# del modelo.
+_RAZONAMIENTO = re.compile(
+    r"\b(?:let me (?!know)|actually,? (?:my|i|the)|my (?:message|reply|response|answer)|"
+    r"i (?:should|already|need to|will)|the (?:user|client|lead|customer)|"
+    r"they (?:didn't|did not|asked|want))\b",
+    re.IGNORECASE,
+)
 
 
 def _letra_ajena(ch: str) -> bool:
@@ -82,6 +92,8 @@ def texto_roto(texto: str | None) -> str | None:
         return "racha de puntuación"
     if _PALABRAS_DE_CODIGO.search(sin_links):
         return "palabras de código"
+    if _RAZONAMIENTO.search(sin_links):
+        return "razonamiento interno filtrado"
     visibles = [
         ch
         for ch in sin_links
