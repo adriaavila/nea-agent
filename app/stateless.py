@@ -636,6 +636,10 @@ async def _tool_loop(
     tools = tools if tools is not None else TOOL_SCHEMAS
     active = org_llm or platform_llm
     trace.use_model(active)
+    # Texto que el modelo escribió JUNTO a una llamada a herramienta (típico:
+    # da el precio y en la misma ronda pide mandar la imagen). Sin guardarlo
+    # se perdía y salía solo lo de la última ronda — ver `unir_textos`.
+    previos: list[str] = []
     for _ in range(MAX_TOOL_ROUNDS):
         try:
             reply = await active.complete(messages, tools=tools)
@@ -667,7 +671,9 @@ async def _tool_loop(
                 raise LlmExhausted(str(exc2)) from exc2
         trace.add_usage(reply.usage)
         if not reply.tool_calls:
-            return reply.content
+            return unir_textos([*previos, reply.content or ""])
+        if reply.content and reply.content.strip():
+            previos.append(reply.content)
         messages.append(
             {
                 "role": "assistant",
@@ -697,6 +703,20 @@ async def _tool_loop(
             )
     logger.warning("stateless: demasiadas rondas de herramientas — corto sin texto")
     return None
+
+
+def unir_textos(partes: list[str]) -> str | None:
+    """Une el texto de las rondas de un turno en un solo mensaje, en orden,
+    sin repetir una parte que el modelo volvió a escribir igual (o que ya
+    está contenida en otra)."""
+    limpias = [p.strip() for p in partes if p and p.strip()]
+    out: list[str] = []
+    for parte in limpias:
+        if any(parte in ya for ya in out):
+            continue
+        out = [ya for ya in out if ya not in parte]
+        out.append(parte)
+    return "\n\n".join(out) or None
 
 
 # ----------------------------------------------------------------- envío ---

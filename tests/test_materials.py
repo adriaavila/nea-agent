@@ -194,3 +194,57 @@ async def test_historial_con_el_material_ya_mandado_no_lo_repite_y_lo_avisa_al_m
     sistema = [m["content"] for m in ctx.llm.calls[0]["messages"] if m["role"] == "system"]
     assert "(Ya le mandaste al lead el material «Oferta de diciembre».)" in sistema
     assert {"tool": "send_material", "summary": "intentó mandar un material (falló: ya lo había mandado)", "ok": False} in result.decision["steps"]
+
+
+async def test_el_texto_que_acompana_al_material_no_se_pierde(respx_mock):
+    """Lab 10-dic: «¿cuándo entregan la casa 2 y cuánto cuesta?» → el modelo
+    contestó el dato EN LA MISMA ronda en que pidió la imagen, y en la ronda
+    siguiente solo agregó la pregunta de cierre. Salía únicamente la pregunta:
+    el cliente se quedaba sin precio ni entrega."""
+    dato = "La Vivienda 2 es de entrega próxima y cuesta $us 120.000."
+    cierre = "¿Te gustaría pasar a verla esta semana?"
+    ctx = make_ctx(
+        llm=FakeLLM(
+            [
+                LlmReply(
+                    content=dato,
+                    tool_calls=[ToolCall(id="t1", name="send_material", arguments={"material_id": "amat_oferta"})],
+                ),
+                LlmReply(content=cierre),
+            ]
+        )
+    )
+    routes = mock_crm_basics(respx_mock, conv_id="cv_mat_txt")
+    material_route(respx_mock)
+    payload = payload_con_materiales(
+        [OFERTA], dispatch_id="dsp_txt", history=[hist("lead", "¿cuándo entregan la casa 2 y cuánto cuesta?", pending=True)]
+    )
+    result = await stateless.run_turn(ctx, payload, organization_id="org_a")
+
+    assert result.action == "replied"
+    enviado = json.loads(routes["messages"].calls[0].request.content)["text"]
+    assert dato in enviado and cierre in enviado
+    assert enviado.index(dato) < enviado.index(cierre)
+
+
+async def test_si_el_modelo_repite_el_texto_no_sale_dos_veces(respx_mock):
+    dato = "Te paso la tabla de precios de diciembre."
+    ctx = make_ctx(
+        llm=FakeLLM(
+            [
+                LlmReply(
+                    content=dato,
+                    tool_calls=[ToolCall(id="t1", name="send_material", arguments={"material_id": "amat_oferta"})],
+                ),
+                LlmReply(content=dato),
+            ]
+        )
+    )
+    routes = mock_crm_basics(respx_mock, conv_id="cv_mat_dup")
+    material_route(respx_mock)
+    payload = payload_con_materiales(
+        [OFERTA], dispatch_id="dsp_dup", history=[hist("lead", "¿me pasas la tabla?", pending=True)]
+    )
+    await stateless.run_turn(ctx, payload, organization_id="org_a")
+    enviado = json.loads(routes["messages"].calls[0].request.content)["text"]
+    assert enviado == dato

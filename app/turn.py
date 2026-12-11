@@ -393,11 +393,18 @@ async def _fetch_context(
 async def _tool_loop(
     ctx: AppContext, messages: list[dict[str, Any]], runtime: ToolRuntime
 ) -> str | None:
-    """Rondas de tool-calling hasta obtener texto final (o rendirse)."""
+    """Rondas de tool-calling hasta obtener texto final (o rendirse). El
+    texto que acompaña a una herramienta no se pierde (ver
+    app/stateless.unir_textos)."""
+    from app.stateless import unir_textos
+
+    previos: list[str] = []
     for _ in range(MAX_TOOL_ROUNDS):
         reply = await ctx.llm.complete(messages, tools=TOOL_SCHEMAS)
         if not reply.tool_calls:
-            return reply.content  # turno de puro texto
+            return unir_textos([*previos, reply.content or ""])
+        if reply.content and reply.content.strip():
+            previos.append(reply.content)
         # content vacío con tool_calls es normal (turno solo-herramientas)
         messages.append(
             {
