@@ -54,6 +54,11 @@ _PALABRAS_DE_CODIGO = re.compile(
     r"\b(?:namedtuple|constexpr|undefined|null|NaN|TRUE|FALSE|None)\b"
 )
 _URL = re.compile(r"https?://\S+")
+# Notas internas que el modelo escribe como si fueran la respuesta (11-dic:
+# «_island: *(esperando respuesta de Miguel)*»): una etiqueta tipo variable
+# al inicio, o un mensaje que es SOLO una acotación entre paréntesis.
+_ETIQUETA_INTERNA = re.compile(r"^\s*[*_`]*_\w*\s*:")
+_SOLO_ACOTACION = re.compile(r"^[\s*_]*\([^()]*\)[\s*_.]*$")
 # Razonamiento interno que se filtra al texto (Laboratorio 10-dic: «Hmm, let
 # me re-check. Actually my message should be natural…»). Los agentes hablan
 # español con clientes; estas frases en inglés solo salen del "pensamiento"
@@ -92,6 +97,10 @@ def texto_roto(texto: str | None) -> str | None:
         return "racha de puntuación"
     if _PALABRAS_DE_CODIGO.search(sin_links):
         return "palabras de código"
+    if _ETIQUETA_INTERNA.search(sin_links) or _SOLO_ACOTACION.search(
+        _ETIQUETA_INTERNA.sub("", sin_links)
+    ):
+        return "nota interna"
     if _RAZONAMIENTO.search(sin_links):
         return "razonamiento interno filtrado"
     visibles = [
