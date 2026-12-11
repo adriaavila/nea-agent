@@ -25,9 +25,94 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+import re
+import unicodedata
+
 from openai import APIStatusError, AsyncOpenAI
 
 logger = logging.getLogger("nea.llm")
+
+
+# ------------------------------------------------------------ texto roto ---
+#
+# Incidente 2026-12-10 (SAMER): el modelo (GLM por OpenRouter) devolvió en una
+# conversación tres respuestas "degeneradas" —letras sueltas, chino, árabe,
+# tailandés, `namedtuple`, `constexpr`, cientos de comas, y una de 26
+# caracteres: «—:`_{(,``.**<" I I TRUE»— y salieron tal cual al WhatsApp del
+# cliente. Ninguna capa miraba el TEXTO antes de mandarlo. Esto lo mira aquí,
+# en el único punto por el que pasa toda respuesta del modelo: un texto roto
+# cuenta como un intento fallido (reintenta) y, si sigue roto, el turno
+# degrada como cualquier LLM agotado (silencio + handoff `error`).
+#
+# Heurística conservadora: los agentes hablan español (con emojis, montos,
+# links, *negritas*); nada de eso dispara. Lo que dispara son cosas que una
+# respuesta a un cliente NO tiene.
+
+_SIMBOLOS_DE_CODIGO = set("`{}[]<>|\\^~")
+_RACHA_DE_PUNTUACION = re.compile(r"(?:[,.;:]\s*){8,}")
+_PALABRAS_DE_CODIGO = re.compile(
+    r"\b(?:namedtuple|constexpr|undefined|null|NaN|TRUE|FALSE|None)\b"
+)
+_URL = re.compile(r"https?://\S+")
+# Notas internas que el modelo escribe como si fueran la respuesta (11-dic:
+# «_island: *(esperando respuesta de Miguel)*»): una etiqueta tipo variable
+# al inicio, o un mensaje que es SOLO una acotación entre paréntesis.
+_ETIQUETA_INTERNA = re.compile(r"^\s*[*_`]*_\w*\s*:")
+_SOLO_ACOTACION = re.compile(r"^[\s*_]*\([^()]*\)[\s*_.]*$")
+# Razonamiento interno que se filtra al texto (Laboratorio 10-dic: «Hmm, let
+# me re-check. Actually my message should be natural…»). Los agentes hablan
+# español con clientes; estas frases en inglés solo salen del "pensamiento"
+# del modelo.
+_RAZONAMIENTO = re.compile(
+    r"\b(?:let me (?!know)|actually,? (?:my|i|the)|my (?:message|reply|response|answer)|"
+    r"i (?:should|already|need to|will)|the (?:user|client|lead|customer)|"
+    r"they (?:didn't|did not|asked|want))\b",
+    re.IGNORECASE,
+)
+
+
+def _letra_ajena(ch: str) -> bool:
+    """Una letra que no es del alfabeto latino (chino, árabe, tailandés,
+    cirílico, griego…). Las letras "matemáticas" decorativas (𝒢𝑒𝑜𝓋𝒾) son
+    nombres de clientes que el modelo puede repetir: no cuentan."""
+    if not ch.isalpha():
+        return False
+    nombre = unicodedata.name(ch, "")
+    return not (nombre.startswith("LATIN") or nombre.startswith("MATHEMATICAL"))
+
+
+def texto_roto(texto: str | None) -> str | None:
+    """Motivo (corto, para el log) si `texto` parece salida degenerada del
+    modelo y no una respuesta a un cliente; `None` si se ve normal."""
+    if not texto:
+        return None
+    sin_links = _URL.sub(" ", texto)
+    ajenas = sum(1 for ch in sin_links if _letra_ajena(ch))
+    if ajenas >= 2:
+        return f"{ajenas} letras de otro alfabeto"
+    simbolos = sum(1 for ch in sin_links if ch in _SIMBOLOS_DE_CODIGO)
+    if simbolos >= 3:
+        return f"{simbolos} símbolos de código"
+    if _RACHA_DE_PUNTUACION.search(sin_links):
+        return "racha de puntuación"
+    if _PALABRAS_DE_CODIGO.search(sin_links):
+        return "palabras de código"
+    if _ETIQUETA_INTERNA.search(sin_links) or _SOLO_ACOTACION.search(
+        _ETIQUETA_INTERNA.sub("", sin_links)
+    ):
+        return "nota interna"
+    if _RAZONAMIENTO.search(sin_links):
+        return "razonamiento interno filtrado"
+    visibles = [
+        ch
+        for ch in sin_links
+        if not ch.isspace() and unicodedata.category(ch) not in ("So", "Sk", "Mn", "Cf")
+    ]
+    if len(visibles) >= 10:
+        letras = sum(1 for ch in visibles if ch.isalpha())
+        if letras / len(visibles) < 0.5:
+            return "casi sin letras"
+    return None
 
 
 class LlmExhausted(Exception):
@@ -341,11 +426,24 @@ class OpenAiLlm:
                     self.usage["cached"] += getattr(det, "cached_tokens", 0) or 0
                     reply_usage = LlmUsage(input=prompt_tokens, output=completion_tokens)
                 reply = self._parse(resp)
-                if reply.content or reply.tool_calls:
+                roto = None if reply.tool_calls else texto_roto(reply.content)
+                if roto:
+                    # Nunca sale al cliente: cuenta como intento fallido (ver
+                    # `texto_roto`). El texto en sí no se loguea (puede traer
+                    # datos del lead en medio de la basura).
+                    last_error = ValueError(f"texto roto del LLM ({roto})")
+                    logger.error(
+                        "llm: texto roto descartado (%s, %d caracteres), intento %d",
+                        roto,
+                        len(reply.content or ""),
+                        attempt + 1,
+                    )
+                elif reply.content or reply.tool_calls:
                     reply.usage = reply_usage
                     return reply
-                last_error = ValueError("respuesta vacía del LLM (sin content ni tools)")
-                logger.warning("llm: respuesta vacía, intento %d", attempt + 1)
+                else:
+                    last_error = ValueError("respuesta vacía del LLM (sin content ni tools)")
+                    logger.warning("llm: respuesta vacía, intento %d", attempt + 1)
             except APIStatusError as exc:
                 sin_reintento = _sin_reintento(exc)
                 if sin_reintento is not None:
