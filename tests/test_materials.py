@@ -223,11 +223,13 @@ async def test_el_texto_que_acompana_al_material_no_se_pierde(respx_mock):
 
     assert result.action == "replied"
     enviado = json.loads(routes["messages"].calls[0].request.content)["text"]
-    assert dato in enviado and cierre in enviado
-    assert enviado.index(dato) < enviado.index(cierre)
+    # El dato sale; la ronda final (que en el Lab repetía el mensaje con
+    # otras palabras) se descarta cuando ya hubo texto junto a la herramienta.
+    assert enviado == dato
 
 
 async def test_si_el_modelo_repite_el_texto_no_sale_dos_veces(respx_mock):
+    """Lab 11-dic: «Ahí te paso la tabla…» + «Ahí te llegó la tabla…»."""
     dato = "Te paso la tabla de precios de diciembre."
     ctx = make_ctx(
         llm=FakeLLM(
@@ -236,7 +238,7 @@ async def test_si_el_modelo_repite_el_texto_no_sale_dos_veces(respx_mock):
                     content=dato,
                     tool_calls=[ToolCall(id="t1", name="send_material", arguments={"material_id": "amat_oferta"})],
                 ),
-                LlmReply(content=dato),
+                LlmReply(content="Ahí te llegó la tabla. ¿Qué día te queda bien la visita?"),
             ]
         )
     )

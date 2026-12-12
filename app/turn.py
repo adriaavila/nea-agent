@@ -402,7 +402,7 @@ async def _tool_loop(
     for _ in range(MAX_TOOL_ROUNDS):
         reply = await ctx.llm.complete(messages, tools=TOOL_SCHEMAS)
         if not reply.tool_calls:
-            return unir_textos([*previos, reply.content or ""])
+            return unir_textos(previos) if previos else reply.content
         if reply.content and reply.content.strip():
             previos.append(reply.content)
         # content vacío con tool_calls es normal (turno solo-herramientas)

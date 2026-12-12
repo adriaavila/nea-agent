@@ -637,8 +637,11 @@ async def _tool_loop(
     active = org_llm or platform_llm
     trace.use_model(active)
     # Texto que el modelo escribió JUNTO a una llamada a herramienta (típico:
-    # da el precio y en la misma ronda pide mandar la imagen). Sin guardarlo
-    # se perdía y salía solo lo de la última ronda — ver `unir_textos`.
+    # da el precio y en la misma ronda pide mandar la imagen). Si existe, ESE
+    # es el mensaje: la ronda final, después de la herramienta, casi siempre
+    # repite lo mismo con otras palabras («Ahí te paso la tabla» → «Ahí te
+    # llegó la tabla»; «te escribe Marcelo» dos veces) — Laboratorio 11-dic.
+    # Solo si no hubo texto junto a la herramienta se usa la ronda final.
     previos: list[str] = []
     for _ in range(MAX_TOOL_ROUNDS):
         try:
@@ -671,7 +674,7 @@ async def _tool_loop(
                 raise LlmExhausted(str(exc2)) from exc2
         trace.add_usage(reply.usage)
         if not reply.tool_calls:
-            return unir_textos([*previos, reply.content or ""])
+            return unir_textos(previos) if previos else reply.content
         if reply.content and reply.content.strip():
             previos.append(reply.content)
         messages.append(
