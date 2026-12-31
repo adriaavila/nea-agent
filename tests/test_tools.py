@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import httpx
@@ -115,9 +116,65 @@ async def test_propose_slots_maximo_3_y_persistidos(runtime_y_ctx, respx_mock):
     result = await runtime.execute("propose_slots", {})
     assert result["ok"] is True
     assert len(result["slots"]) == 3  # máx 3 por mensaje
+    # Reservable es TODO lo que el CRM registró como ofrecido, no solo lo que
+    # se enseñó: si el lead pide otro día, ese hueco se puede tomar.
     offered = await ctx.store.get_offered_slots(conv.id)
-    assert len(offered) == 3
+    assert len(offered) == 6
     assert runtime.proposed is True
+
+
+def _semana_lumen() -> list[dict[str, str]]:
+    """Jueves y viernes de 9 a 18 (La Paz, UTC-4), como el catálogo de Lumen."""
+    out = []
+    for dia, nombre in ((31, "jueves"), ((1), "viernes")):
+        for h in range(9, 19):
+            mes, d = (12, 31) if dia == 31 else (1, 1)
+            anio = 2026 if mes == 12 else 2027
+            out.append(
+                {
+                    "startUtc": f"{anio}-{mes:02d}-{d:02d}T{h + 4:02d}:00:00Z",
+                    "label": f"{nombre} a las {h}:00",
+                }
+            )
+    return out
+
+
+async def test_propose_slots_busca_el_dia_y_la_franja_que_pidio(runtime_y_ctx, respx_mock):
+    """Lumen, 30-12: «el viernes en la tarde» → «no tengo» + jueves 9, 11 y 12.
+    El catálogo SÍ tenía la tarde del viernes: el agente solo veía los 3 primeros."""
+    runtime, ctx, conv = runtime_y_ctx
+    respx_mock.get(f"{CRM_URL}/api/bot/availability").mock(
+        return_value=httpx.Response(200, json={"slots": _semana_lumen()})
+    )
+    runtime._profile = replace(runtime._profile, timezone="America/La_Paz")
+    result = await runtime.execute("propose_slots", {"fecha": "2027-01-01", "franja": "tarde"})
+    labels = [s["label"] for s in result["slots"]]
+    assert labels and all(l.startswith("viernes") for l in labels)
+    assert all(int(l.split(" ")[-1].split(":")[0]) >= 12 for l in labels)
+    assert "nota" not in result
+    # Y cualquiera del catálogo se puede reservar después.
+    assert len(await ctx.store.get_offered_slots(conv.id)) == 20
+
+
+async def test_propose_slots_hora_pedida_da_la_mas_cercana(runtime_y_ctx, respx_mock):
+    runtime, _ctx, _conv = runtime_y_ctx
+    respx_mock.get(f"{CRM_URL}/api/bot/availability").mock(
+        return_value=httpx.Response(200, json={"slots": _semana_lumen()})
+    )
+    runtime._profile = replace(runtime._profile, timezone="America/La_Paz")
+    result = await runtime.execute("propose_slots", {"fecha": "viernes", "hora": "15:00"})
+    assert "viernes a las 15:00" in [s["label"] for s in result["slots"]]
+
+
+async def test_propose_slots_dia_sin_horarios_lo_dice(runtime_y_ctx, respx_mock):
+    runtime, _ctx, _conv = runtime_y_ctx
+    respx_mock.get(f"{CRM_URL}/api/bot/availability").mock(
+        return_value=httpx.Response(200, json={"slots": _semana_lumen()})
+    )
+    runtime._profile = replace(runtime._profile, timezone="America/La_Paz")
+    result = await runtime.execute("propose_slots", {"fecha": "2027-01-03", "franja": "noche"})
+    assert result["slots"]  # algo cercano, nunca vacío
+    assert "no hay horarios" in result["nota"]
 
 
 async def test_update_ficha_manda_lo_que_haya(runtime_y_ctx, respx_mock):
