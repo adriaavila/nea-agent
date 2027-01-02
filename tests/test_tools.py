@@ -124,15 +124,18 @@ async def test_propose_slots_maximo_3_y_persistidos(runtime_y_ctx, respx_mock):
 
 
 def _semana_lumen() -> list[dict[str, str]]:
-    """Jueves y viernes de 9 a 18 (La Paz, UTC-4), como el catálogo de Lumen."""
+    """El próximo jueves y viernes de 9 a 18 (La Paz, UTC-4), como el catálogo
+    de Lumen. Relativo a hoy: con fechas fijas, «viernes» caía en el pasado."""
+    from datetime import date, timedelta
+
+    hoy = date.today()
+    jueves = hoy + timedelta(days=(3 - hoy.weekday()) % 7 or 7)
     out = []
-    for dia, nombre in ((31, "jueves"), ((1), "viernes")):
+    for dia, nombre in ((jueves, "jueves"), (jueves + timedelta(days=1), "viernes")):
         for h in range(9, 19):
-            mes, d = (12, 31) if dia == 31 else (1, 1)
-            anio = 2026 if mes == 12 else 2027
             out.append(
                 {
-                    "startUtc": f"{anio}-{mes:02d}-{d:02d}T{h + 4:02d}:00:00Z",
+                    "startUtc": f"{dia.isoformat()}T{h + 4:02d}:00:00Z",
                     "label": f"{nombre} a las {h}:00",
                 }
             )
@@ -147,7 +150,8 @@ async def test_propose_slots_busca_el_dia_y_la_franja_que_pidio(runtime_y_ctx, r
         return_value=httpx.Response(200, json={"slots": _semana_lumen()})
     )
     runtime._profile = replace(runtime._profile, timezone="America/La_Paz")
-    result = await runtime.execute("propose_slots", {"fecha": "2027-01-01", "franja": "tarde"})
+    viernes = _semana_lumen()[-1]["startUtc"][:10]
+    result = await runtime.execute("propose_slots", {"fecha": viernes, "franja": "tarde"})
     labels = [s["label"] for s in result["slots"]]
     assert labels and all(l.startswith("viernes") for l in labels)
     assert all(int(l.split(" ")[-1].split(":")[0]) >= 12 for l in labels)
@@ -172,7 +176,7 @@ async def test_propose_slots_dia_sin_horarios_lo_dice(runtime_y_ctx, respx_mock)
         return_value=httpx.Response(200, json={"slots": _semana_lumen()})
     )
     runtime._profile = replace(runtime._profile, timezone="America/La_Paz")
-    result = await runtime.execute("propose_slots", {"fecha": "2027-01-03", "franja": "noche"})
+    result = await runtime.execute("propose_slots", {"fecha": "domingo", "franja": "noche"})
     assert result["slots"]  # algo cercano, nunca vacío
     assert "no hay horarios" in result["nota"]
 
