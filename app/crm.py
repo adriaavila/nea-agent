@@ -22,6 +22,8 @@ from typing import Any
 
 import httpx
 
+from app.formato import formato_whatsapp
+
 logger = logging.getLogger("nea.crm")
 
 
@@ -183,7 +185,10 @@ class CrmClient:
         reintentar con el MISMO par es seguro, nunca duplica el mensaje real.
         `None` (default, camino v1/legacy) no manda esos campos — cuerpo
         idéntico al de siempre."""
-        body: dict[str, Any] = {"conversationId": conversation_id, "text": text}
+        body: dict[str, Any] = {
+            "conversationId": conversation_id,
+            "text": formato_whatsapp(text),
+        }
         if dispatch_id is not None:
             body["dispatchId"] = dispatch_id
         if seq is not None:
@@ -270,8 +275,11 @@ class CrmClient:
         # 48 reservables y hasta 8 por día: con 3 por día solo entraban las
         # primeras horas de la mañana y el agente decía que la tarde estaba
         # llena (SAMER, 03-12, agenda de 9 a 17).
-        limit: int = 48,
-        per_day: int = 8,
+        # Hasta 12 por día: con 8, un día de 9 a 18 (10 horas) perdía 11:00 y
+        # 16:00 al repartirse, y el agente las daba por ocupadas (demo, 01-2027).
+        # El CRM recorta a su propio máximo, así que pedir más nunca rompe.
+        limit: int = 72,
+        per_day: int = 12,
         # Una semana entera: con 5 días contados desde hoy, un lunes nunca
         # llegaba al sábado (SAMER muestra la casa modelo los sábados, 01-12).
         days: int = 7,

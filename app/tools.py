@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Protocol
+from zoneinfo import ZoneInfo
 
 from app.crm import AgendaUnavailable, CrmError, SlotTaken
 from app.profile import BusinessProfile, Material
@@ -19,6 +20,11 @@ from app.state import AppContext, Conversation, OfferedSlot, TurnCommit
 logger = logging.getLogger("nea.tools")
 
 MAX_OFFERED = 3
+#: Cuántos horarios del catálogo del CRM quedan reservables (y a la vista del
+#: buscador). Antes se cortaba en MAX_OFFERED: de los 48 que manda el CRM solo
+#: llegaban los 3 primeros (el jueves a las 9, 11 y 12) y el agente le decía
+#: «el viernes en la tarde no tengo» a quien sí tenía hueco (Lumen, 30-12).
+MAX_CATALOGO = 60
 
 
 class OfferBook(Protocol):
@@ -128,7 +134,27 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "regresa hasta 3 horarios para ofrecer al lead (con etiqueta en "
                 "español). SOLO estos horarios serán reservables después."
             ),
-            "parameters": {"type": "object", "properties": {}},
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "fecha": {
+                        "type": "string",
+                        "description": (
+                            "Si el lead pidió un día: la fecha YYYY-MM-DD (calcúlala con "
+                            "la fecha de hoy del prompt; «el viernes» = el próximo viernes)"
+                        ),
+                    },
+                    "franja": {
+                        "type": "string",
+                        "enum": ["mañana", "tarde", "noche"],
+                        "description": "Si el lead pidió mañana (antes de 12), tarde (12 a 19) o noche",
+                    },
+                    "hora": {
+                        "type": "string",
+                        "description": "Si el lead pidió una hora: HH:MM en 24 h, hora del negocio",
+                    },
+                },
+            },
         },
     },
     {
@@ -262,7 +288,7 @@ def _slots_from_payload(
 ) -> list[OfferedSlot]:
     """Convierte slots del CRM ({startUtc,endUtc,label}) a OfferedSlot, tolerante."""
     out: list[OfferedSlot] = []
-    for raw in raw_slots[:MAX_OFFERED]:
+    for raw in raw_slots[:MAX_CATALOGO]:
         start = _parse_utc(str(raw.get("startUtc") or ""))
         if start is None:
             continue
@@ -280,6 +306,95 @@ def _slots_from_payload(
 
 def _slots_for_llm(slots: list[OfferedSlot]) -> list[dict[str, str]]:
     return [{"start_utc": _iso_z(s.start_utc), "label": s.label} for s in slots]
+
+
+_DIAS_SEMANA = {
+    "lunes": 0, "martes": 1, "miercoles": 2, "miércoles": 2, "jueves": 3,
+    "viernes": 4, "sabado": 5, "sábado": 5, "domingo": 6,
+}
+_FRANJAS = {"mañana": (0, 12), "manana": (0, 12), "tarde": (12, 19), "noche": (19, 24)}
+
+
+def _fecha_pedida(valor: str, hoy: date) -> date | None:
+    """YYYY-MM-DD, o el nombre de un día («viernes» = el próximo, hoy incluido)."""
+    texto = valor.strip().lower()
+    if not texto:
+        return None
+    try:
+        return date.fromisoformat(texto[:10])
+    except ValueError:
+        pass
+    for nombre, dia in _DIAS_SEMANA.items():
+        if nombre in texto:
+            return hoy + timedelta(days=(dia - hoy.weekday()) % 7)
+    return None
+
+
+def _minutos(valor: str) -> int | None:
+    partes = valor.strip().replace("h", ":").split(":")
+    try:
+        h = int(partes[0])
+        m = int(partes[1]) if len(partes) > 1 and partes[1] else 0
+    except ValueError:
+        return None
+    return h * 60 + m if 0 <= h < 24 and 0 <= m < 60 else None
+
+
+def elegir_para_ofrecer(
+    catalogo: list[OfferedSlot],
+    tz: ZoneInfo,
+    *,
+    fecha: str | None = None,
+    franja: str | None = None,
+    hora: str | None = None,
+    now: datetime | None = None,
+) -> tuple[list[OfferedSlot], str | None]:
+    """
+    Los (hasta) 3 horarios del catálogo que van con lo que pidió el lead, y una
+    nota cuando no hay exactamente eso. PURA.
+
+    El modelo no busca bien en una lista de 48: miraba los primeros y decía
+    «no tengo». Aquí se filtra por día, franja y hora, y si no hay nada así se
+    ofrece lo más cercano DICIENDO que no es lo pedido, nunca «está lleno» sin
+    mirar.
+    """
+    hoy = (now or datetime.now(timezone.utc)).astimezone(tz).date()
+    dia = _fecha_pedida(fecha, hoy) if fecha else None
+    rango = _FRANJAS.get((franja or "").strip().lower())
+    objetivo = _minutos(hora) if hora else None
+    local = [(s, s.start_utc.astimezone(tz)) for s in catalogo]
+
+    def en_franja(t: datetime) -> bool:
+        return rango is None or rango[0] <= t.hour < rango[1]
+
+    def cercania(t: datetime) -> int:
+        return abs(t.hour * 60 + t.minute - objetivo) if objetivo is not None else 0
+
+    if dia is None and rango is None and objetivo is None:
+        return [s for s, _ in local[:MAX_OFFERED]], None
+
+    del_dia = [(s, t) for s, t in local if dia is None or t.date() == dia]
+    exactos = [(s, t) for s, t in del_dia if en_franja(t)]
+    if exactos:
+        exactos.sort(key=lambda st: (cercania(st[1]), st[1]))
+        elegidos = sorted(exactos[:MAX_OFFERED], key=lambda st: st[1])
+        return [s for s, _ in elegidos], None
+    if del_dia:
+        # Ese día hay, pero no en esa franja: lo más cercano de ese mismo día.
+        centro = (rango[0] + rango[1]) * 30 if rango else (objetivo or 0)
+        del_dia.sort(key=lambda st: abs(st[1].hour * 60 + st[1].minute - centro))
+        elegidos = sorted(del_dia[:MAX_OFFERED], key=lambda st: st[1])
+        return [s for s, _ in elegidos], (
+            "ese día no hay horarios en la franja pedida; estos son los más cercanos de ese mismo día"
+        )
+    # Ese día no hay nada: misma franja en los días siguientes.
+    despues = [(s, t) for s, t in local if (dia is None or t.date() > dia) and en_franja(t)]
+    resto = despues or local
+    elegidos = resto[:MAX_OFFERED]
+    return [s for s, _ in elegidos], (
+        "ese día no hay horarios; estos son los más cercanos"
+        + (" en la misma franja" if despues and rango else "")
+    )
 
 
 class ToolRuntime:
@@ -339,7 +454,7 @@ class ToolRuntime:
             if name == "update_ficha":
                 return await self._update_ficha(args)
             if name == "propose_slots":
-                return await self._propose_slots()
+                return await self._propose_slots(args)
             if name == "book_session":
                 return await self._book_session(args)
             if name == "reschedule_session":
@@ -368,7 +483,22 @@ class ToolRuntime:
         await self._ctx.crm.put_ficha(self._crm_conv_id, ficha)
         return {"ok": True}
 
-    async def _propose_slots(self) -> dict[str, Any]:
+    def _tz(self) -> ZoneInfo:
+        """La misma zona con la que el CRM etiqueta los huecos (ver turn._agent_tz)."""
+        for nombre in (
+            self._profile.timezone,
+            getattr(self._ctx.settings, "agent_timezone", None),
+            "America/Mexico_City",
+        ):
+            try:
+                if nombre:
+                    return ZoneInfo(nombre.strip())
+            except Exception:
+                continue
+        return ZoneInfo("America/Mexico_City")
+
+    async def _propose_slots(self, args: dict[str, Any] | None = None) -> dict[str, Any]:
+        args = args or {}
         try:
             payload = await self._ctx.crm.get_availability(self._crm_conv_id)
         except AgendaUnavailable:
@@ -388,21 +518,30 @@ class ToolRuntime:
             }
         await self._offers.replace(slots)
         self.proposed = True
-        return {
+        para_ofrecer, nota = elegir_para_ofrecer(
+            slots,
+            self._tz(),
+            fecha=str(args.get("fecha") or "") or None,
+            franja=str(args.get("franja") or "") or None,
+            hora=str(args.get("hora") or "") or None,
+        )
+        result: dict[str, Any] = {
             "ok": True,
-            "slots": _slots_for_llm(slots),
-            # El CRM ya registró estos horarios como "lo ofrecido"; el catálogo
-            # es más ancho que el menú a propósito (ver crm.get_availability).
+            # Lo que se le muestra al lead. El catálogo entero (todo lo que el
+            # CRM registró como ofrecido) sigue siendo reservable.
+            "slots": _slots_for_llm(para_ofrecer),
             "dias_con_agenda": payload["dias_con_agenda"],
             "instrucciones": (
-                "ofrece MÁXIMO 3 con su etiqueta tal cual. Si el lead pide otra "
-                "hora u otro día, búscalo en slots: cualquiera de la lista se "
-                "puede reservar, no solo los que mostraste. Un día que no esté "
-                "en dias_con_agenda, el negocio lo tiene cerrado — dilo, no lo "
-                "prometas. Si la hora pedida no está en slots, no digas que "
-                "está lleno: ofrece las más cercanas de ese día."
+                "ofrece estos slots con su etiqueta tal cual. Si el lead pide otro "
+                "día, franja u hora, vuelve a llamar propose_slots con fecha, "
+                "franja u hora: no digas que no hay sin haber buscado así. Un día "
+                "que no esté en dias_con_agenda, el negocio lo tiene cerrado — "
+                "dilo, no lo prometas."
             ),
         }
+        if nota:
+            result["nota"] = nota + " — dilo así, sin decir que está lleno."
+        return result
 
     async def _book_session(
         self, args: dict[str, Any], *, mover: bool = False
